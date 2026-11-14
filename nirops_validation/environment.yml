@@ -1,0 +1,16 @@
+# Tested with Python 3.13, geopandas 1.2.0, shapely 2.2.0, pandas 3.0.6, numpy 2.5.3,
+# scipy 1.18.1, rasterio 1.5.2, pyogrio 0.13.0, matplotlib 3.11.2, pyarrow 25.0.0.
+name: nirops_validation
+channels:
+  - conda-forge
+dependencies:
+  - python>=3.11
+  - geopandas>=1.0
+  - shapely>=2.0
+  - pandas>=2.2
+  - numpy
+  - scipy
+  - rasterio
+  - pyogrio
+  - matplotlib
+  - pyarrow
