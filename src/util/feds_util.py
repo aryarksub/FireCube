@@ -8,6 +8,7 @@ import shutil
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
 
+import util.frpconf_util as frpconf_util
 import util.general_util as gen_util
 
 # Supress SettingWithCopyWarning
@@ -542,6 +543,127 @@ def driver_frp(
     shutil.copyfile(var_tif, final_out_tif)
 
     # Plot FRP data if needed
+    if plot_orig:
+        var_vid = gen_util.get_temp_data_video_filename(
+            fid, var, dir_type=gen_util.dir_videos, data_source=gen_util.subdir_feds, var_type=gen_util.subdir_type_resample
+        )
+        gen_util.create_animation_plot_from_tif(
+            var_tif, var_vid, start_time=fire_start
+        )
+
+def rasterize_frpconf_and_save_as_tif(
+    gdf_farea_rd, df_fp, out_tif, crs='EPSG:5070', start_time=None, end_time=None, num_hours=None,
+    use_prev=False, conv_delta=None, *, out_transform, out_width, out_height
+):
+    """
+    Rasterize the detection confidence of the given fire pixels (see frpconf_util.frpconf_raster) at the same times as
+    rasterize_frp_and_save_as_tif rasterizes FRP, and save it as a TIF file at the specified output location.
+
+    Args:
+        gdf_farea_rd (GeoDataFrame): GeoDataFrame with geometries of fire area data.
+        df_fp (DataFrame): DataFrame with fire pixel data corresponding to a single fire.
+        out_tif (str): Name of the output TIF file to where rasterized data should be stored.
+        crs (str, optional): Coordinate reference system code (according to EPSG) in which the rasterized data
+         should be stored. Defaults to 'EPSG:5070'.
+        start_time (pandas.Timestamp, optional): Start time from which data should be rasterized. Defaults to None.
+        end_time (pandas.Timestamp, optional): End time until which data should be rasterized. Defaults to None.
+        num_hours (int, optional): Number of hours for which data should be rasterized. Defaults to None.
+        use_prev (bool, optional): Whether to use previous non-null data for rasterization if no data exists. Defaults to False.
+        conv_delta (pandas.Timedelta, optional): Time delta to apply to FEDS data times for conversion from LST to UTC. Defaults to None.
+        out_transform (Affine): Target transform for writing to the canonical final grid.
+        out_width (int): Target width for writing to the canonical final grid.
+        out_height (int): Target height for writing to the canonical final grid.
+    """
+    width = int(out_width)
+    height = int(out_height)
+
+    start_time = gdf_farea_rd['t'].min() if start_time is None else start_time
+    # If num_hours is given, use that to generate times; otherwise, calculate num_hours based on end_time
+    if num_hours is None or num_hours == 0:
+        end_time = gdf_farea_rd['t'].max() if end_time is None else end_time
+        num_hours = int( (end_time - start_time).total_seconds() / 3600)
+    gdf_times = { t + conv_delta if conv_delta is not None else t for t in gdf_farea_rd.loc[gdf_farea_rd.geometry.notnull(), 't'].unique() }
+    time_range = [start_time + timedelta(hours=i) for i in range(num_hours+1)]
+
+    # Add conv_delta to the times in df_fp for consistency with gdf_farea_rd times if conv_delta is given
+    df_fp_local = df_fp.copy()
+    df_fp_local['t'] = df_fp_local['t'] + conv_delta if conv_delta is not None else df_fp_local['t']
+
+    prev_non_null_df_time = None
+    rasterized_bands = []
+
+    # Same time steps as the FRP data (see rasterize_frp_and_save_as_tif), so frpconf.tif has a band for each FRP band
+    for t in time_range:
+        if t in gdf_times:
+            df_fp_t = df_fp_local[df_fp_local['t'] == t]
+            prev_non_null_df_time = t
+        elif use_prev and prev_non_null_df_time is not None:
+            df_fp_t = df_fp_local[df_fp_local['t'] == prev_non_null_df_time]
+        elif use_prev:
+            df_fp_t = df_fp_local.iloc[0:0]
+        else:
+            continue
+        rasterized_bands.append(frpconf_util.frpconf_raster(df_fp_t, crs, out_transform, width, height))
+
+    if len(rasterized_bands) == 0:
+        raise ValueError('No FRP confidence raster bands were produced for the given time range')
+    frpconf_util.save_frpconf_tif(np.stack(rasterized_bands), out_tif, crs, out_transform)
+
+
+def driver_frpconf(
+    fid, final_bounds, res=300.0, fire_start=None, fire_end=None, num_hours=None, plot_orig=False, use_prev=False,
+    conv_delta=None
+):
+    """
+    Driver function for obtaining and plotting the detection confidence of the fire pixels (frpconf), on the same grid
+    and at the same times as the FRP data (see driver_frp).
+
+    Args:
+        fid (str): Fire event ID.
+        final_bounds (tuple): Tuple of the bounding box to which the output data should be padded. The tuple must
+         contain four values, corresponding to the minimum x-coordinate, minimum y-coordinate, maximum x-coordinate,
+         and maximum y-coordinate, in that order.
+        res (float, optional): Resolution in which the data should be rasterized. Defaults to 300.0.
+        fire_start (pandas.Timestamp, optional): Start time from which data should be rasterized. Defaults to None.
+        fire_end (pandas.Timestamp, optional): End time until which data should be rasterized. Defaults to None.
+        num_hours (int, optional): Number of hours for which data should be rasterized. Defaults to None.
+        plot_orig (bool, optional): True if the data should be plotted; False otherwise. Defaults to False.
+        use_prev (bool, optional): Whether to use previous non-null data for rasterization if no data exists. Defaults to False.
+        conv_delta (pandas.Timedelta, optional): Time delta to apply to FEDS data times for conversion from LST to UTC. Defaults to None.
+    """
+    # Read FEDS2.5 MTBS fire area data for the given fire
+    gdf_farea_rd, _, _ = read_1fire(fid)
+    if gdf_farea_rd is None or gdf_farea_rd.empty:
+        print(f"No fire area data for {fid}, cannot process FRP confidence.")
+        return
+    # Read FEDS2.5 MTBS fire pixel data for the given specific fire (data at all time steps)
+    df_fp = read_firepix_1fire(gdf_farea_rd.t.min().year, fid)
+    var = frpconf_util.FRPCONF_VAR
+
+    # Get the name for the temporary data file
+    var_tif = gen_util.get_temp_data_video_filename(
+        fid, var, dir_type=gen_util.dir_data, data_source=gen_util.subdir_feds, var_type=gen_util.subdir_type_resample
+    )
+
+    final_out_tif = gen_util.get_output_data_filename(fid, var, gen_util.subdir_firespread)
+
+    final_transform, final_width, final_height = get_canonical_grid_from_bounds(final_bounds, res)
+    rasterize_frpconf_and_save_as_tif(
+        gdf_farea_rd,
+        df_fp,
+        out_tif=var_tif,
+        start_time=fire_start,
+        end_time=fire_end,
+        num_hours=num_hours,
+        use_prev=use_prev,
+        conv_delta=conv_delta,
+        out_transform=final_transform,
+        out_width=final_width,
+        out_height=final_height
+    )
+    shutil.copyfile(var_tif, final_out_tif)
+
+    # Plot the data if needed
     if plot_orig:
         var_vid = gen_util.get_temp_data_video_filename(
             fid, var, dir_type=gen_util.dir_videos, data_source=gen_util.subdir_feds, var_type=gen_util.subdir_type_resample
