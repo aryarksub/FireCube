@@ -22,6 +22,14 @@ inputData/Full_FEDS
 inputData/firepix
 inputData/fireslist2012-2024_withtype.csv
 inputData/full_fireslist2012-2024.csv
+inputData/fireslist_FEDS25MTBS_2012-2024.geojson
+
+# Downloaded NIROPS perimeters and NIFC event archive used for validation
+inputData/nirops/
+
+# Local analysis plots and scratch files
+temp_vis*/
+
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
