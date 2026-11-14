@@ -3,6 +3,7 @@ farea,fire_spread,0,1,null
 fline,fire_spread,0,1,null
 nfp,fire_spread,0,1,null
 frp,fire_spread,0,5000,null
+frpconf,fire_spread,0,3,null
 cbd,fuel_structure,0,45,-9999
 cbh,fuel_structure,0,510,-9999
 cc,fuel_structure,0,100,-9999
